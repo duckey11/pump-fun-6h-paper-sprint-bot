@@ -1,4 +1,4 @@
-// Pump.fun 6H Paper Sprint bot: one-way trend breakout pyramid, long only.
+// Pump.fun 6H Paper Sprint bot: selective second-leg breakout pyramid, long only.
 //
 // How it works, per hello / batch / slot:
 // - The hello message gives capital, caps, latency and fees; the bot keeps
@@ -6,20 +6,22 @@
 //   than 5 positions (held + pending buys).
 // - Every batch (one slot) the bot looks at each curve's latest price,
 //   defined as virtual_quote_reserves / virtual_token_reserves.
-// - Per mint it tracks the price it was first seen at, the running high
-//   since then, and how many trades the curve has had.
-// - ENTRY: buy when the price breaks above its own running high by at
-//   least BREAKOUT_BPS and the coin is still young (few trades since
-//   creation, price not yet far above its first price). One entry per mint
-//   ever, so the bot keeps rotating into fresh coins and racks up distinct
-//   round trips instead of churning the same mint.
-// - PYRAMID: when a held position is up at least PYRAMID_GAIN_BPS from its
-//   average cost and the price prints a new high since entry, add a smaller
-//   tranche, at most MAX_ADDS times per mint. Never add to a loser.
-// - EXIT: sell everything on a trailing stop below the high since entry,
-//   on a hard stop below average cost, when no new high has printed for
-//   NO_HIGH_SLOTS slots, or when the hold runs past MAX_HOLD_SLOTS slots.
-//   Never send orders to a completed curve.
+// - Per mint it tracks, from its FIRST TRADE on (the create price is never
+//   used as a baseline: the first trade is usually a spike): the running
+//   high, the lowest price since then, and whether the price has dipped at
+//   least 5% below that high (a pullback).
+// - ENTRY: buy only the second leg: the price must have pulled back at
+//   least 5% from its high and then break out 10% above the running high,
+//   while the coin is still young (2-30 trades, under ~1.8 h old, price
+//   under 1.8x its first-seen price). One entry per mint ever, so the bot
+//   rotates into fresh coins instead of churning the same mint.
+// - PYRAMID: when a held position is up at least 15% from its average cost
+//   and the price prints a new high since entry, add a tranche the same
+//   size as the first buy, at most 2 adds per mint. Never add to a loser.
+// - EXIT: sell everything when the position is up 20% (take profit), on a
+//   7% trailing stop below the high since entry, on a 12% hard stop below
+//   average cost, when no new high has printed for 1500 slots, or when the
+//   hold runs past 12000 slots. Never send orders to a completed curve.
 // - Orders are capped by state.maxBuyLamports(mint) and by free cash minus
 //   the reserve, and at most 16 orders per batch. Fully deterministic: no
 //   clock, no randomness, no network, no reads outside the repo.
@@ -28,19 +30,21 @@ import { runBot } from './vendor/agentfun-bot.ts';
 import type { Batch, BotState } from './vendor/agentfun-bot.ts';
 
 // ---- tuned parameters (all in lamports / bps / slots) ----
-const START_CAPITAL_LAMPORTS = 10_000_000_000n;
 const CASH_RESERVE_LAMPORTS = 2_000_000_000n; // 20% of starting capital
-const BUY_LAMPORTS = 200_000_000n; // 0.20 SOL first tranche (~2% of capital)
-const ADD_LAMPORTS = 100_000_000n; // 0.10 SOL pyramid tranche
+const BUY_LAMPORTS = 30_000_000n; // 0.03 SOL first tranche
+const ADD_LAMPORTS = 30_000_000n; // 0.03 SOL pyramid tranche
 const MIN_BUY_LAMPORTS = 20_000_000n; // 0.02 SOL, above the 0.01 SOL round-trip bar
-const BREAKOUT_BPS = 200; // price must beat its running high by 2%
+const PULLBACK_BPS = 500; // must dip 5% below its running high first
+const BREAKOUT_BPS = 1000; // then break 10% above the running high
+const MIN_TRADES_ENTRY = 2;
 const MAX_TRADES_ENTRY = 30; // only young coins
 const MAX_PRICE_VS_FIRST_NUM = 18; // price < 1.8x first-seen price
 const MAX_PRICE_VS_FIRST_DEN = 10;
 const MAX_AGE_SLOTS_ENTRY = 30000; // ~1.8 h at ~4.67 slots/s
-const PYRAMID_GAIN_BPS = 1000; // +10% from average cost
+const PYRAMID_GAIN_BPS = 1500; // +15% from average cost
 const MAX_ADDS = 2;
-const TRAIL_BPS = 1000; // sell 10% below the high since entry
+const TAKE_PROFIT_BPS = 2000; // sell everything at +20%
+const TRAIL_BPS = 700; // sell 7% below the high since entry
 const HARD_STOP_BPS = 1200; // sell 12% below average cost
 const NO_HIGH_SLOTS = 1500; // ~5 min without a new high: time exit
 const MAX_HOLD_SLOTS = 12000; // ~43 min max hold
@@ -48,7 +52,9 @@ const SLIPPAGE_BPS = 300;
 
 interface CoinTrack {
   firstPrice: number;
-  high: number;
+  high: number | null; // null until the first trade is seen
+  low: number;
+  dipped: boolean;
   lastHighSlot: number;
   firstSlot: number;
 }
@@ -80,10 +86,9 @@ function hasPending(state: BotState, mint: string, side: 'buy' | 'sell'): boolea
 
 await runBot({
   onHello(state) {
-    // hello carries capital, caps, latency_slots and fees; nothing to do
-    // beyond noting the starting capital the reserve is sized from.
+    // hello carries capital, caps, latency_slots and fees; the strategy
+    // sizes everything off the 10 SOL starting capital and the reserve.
     void state.hello.capital.lamports;
-    void START_CAPITAL_LAMPORTS;
   },
 
   onBatch(state: BotState, batch: Batch) {
@@ -95,21 +100,35 @@ await runBot({
     let spentThisBatch = 0n;
     let buysThisBatch = 0;
 
-    // Register any curve seen for the first time in this batch, using the
-    // price as it stands now. Its running high starts at that first price.
+    // Register any curve seen for the first time in this batch. The running
+    // high stays unset until the first trade: the create price is a spike
+    // baseline that would trigger entries on the very first trade.
     for (const [mint, curve] of state.curves) {
       if (coins.has(mint)) continue;
       const p = priceOf(state, mint);
       if (p === null || !(p > 0)) continue;
       coins.set(mint, {
         firstPrice: p,
-        high: p,
+        high: curve.trades >= 1 ? p : null,
+        low: p,
+        dipped: false,
         lastHighSlot: slot,
         firstSlot: curve.created_slot ?? slot,
       });
     }
+    // First trade seen for a coin whose high was still unset: baseline it.
+    for (const [mint, curve] of state.curves) {
+      const track = coins.get(mint);
+      if (track === undefined || track.high !== null) continue;
+      if (curve.trades < 1) continue;
+      const p = priceOf(state, mint);
+      if (p === null || !(p > 0)) continue;
+      track.high = p;
+      track.low = p;
+      track.lastHighSlot = slot;
+    }
 
-    // ---- exits and pyramids, one pass over held positions ----
+    // ---- exits, take-profit and pyramids, one pass over held positions ----
     for (const [mint, holding] of state.positions) {
       const curve = state.curves.get(mint);
       if (curve === undefined || curve.complete) continue;
@@ -137,12 +156,15 @@ await runBot({
       const stale = slot - track.lastHighSlot > NO_HIGH_SLOTS;
       const tooOld = slot - track.entrySlot > MAX_HOLD_SLOTS;
 
-      if (!hasPending(state, mint, 'sell') && (price <= trailPrice || price <= stopPrice || stale || tooOld)) {
+      if (
+        !hasPending(state, mint, 'sell') &&
+        (gainBps >= TAKE_PROFIT_BPS || price <= trailPrice || price <= stopPrice || stale || tooOld)
+      ) {
         orders.push({ side: 'sell', mint, token_amount: holding.token_amount, max_slippage_bps: SLIPPAGE_BPS });
         continue;
       }
 
-      // Pyramid: only on a fresh high, only while in profit, smaller tranche.
+      // Pyramid: only on a fresh high, only while in profit, same size.
       if (
         isNewHigh &&
         gainBps >= PYRAMID_GAIN_BPS &&
@@ -166,7 +188,7 @@ await runBot({
       }
     }
 
-    // ---- entries: breakout on young coins, one shot per mint ----
+    // ---- entries: second-leg breakout after a pullback, one shot per mint ----
     const maxPositions = state.hello.caps.max_open_positions;
     for (const [mint, curve] of state.curves) {
       if (orders.length >= 16) break;
@@ -176,12 +198,13 @@ await runBot({
       if (hasPending(state, mint, 'buy')) continue;
       if (boughtOnce.has(mint)) continue;
       const track = coins.get(mint);
-      if (track === undefined) continue;
+      if (track === undefined || track.high === null) continue;
       const price = priceOf(state, mint);
       if (price === null || !(price > 0)) continue;
-      if (curve.trades > MAX_TRADES_ENTRY) continue;
+      if (curve.trades < MIN_TRADES_ENTRY || curve.trades > MAX_TRADES_ENTRY) continue;
       if (curve.created_slot !== null && slot - curve.created_slot > MAX_AGE_SLOTS_ENTRY) continue;
       if (price * MAX_PRICE_VS_FIRST_DEN >= track.firstPrice * MAX_PRICE_VS_FIRST_NUM) continue;
+      if (!track.dipped) continue;
       // Breakout: price must beat the running high set in earlier batches.
       if (price * 10000 < track.high * (10000 + BREAKOUT_BPS)) continue;
 
@@ -201,14 +224,17 @@ await runBot({
       positions.set(mint, { high: price, lastHighSlot: slot, entrySlot: slot, adds: 0 });
     }
 
-    // ---- roll the per-mint running highs forward to this batch's prices ----
+    // ---- roll the per-mint running highs, lows and pullback flags forward ----
     for (const [mint, track] of coins) {
+      if (track.high === null) continue;
       const price = priceOf(state, mint);
       if (price === null || !(price > 0)) continue;
       if (price > track.high) {
         track.high = price;
         track.lastHighSlot = slot;
       }
+      if (price < track.low) track.low = price;
+      if (track.low * 10000 <= track.high * (10000 - PULLBACK_BPS)) track.dipped = true;
     }
 
     // Drop position tracks for mints no longer held and with no sell pending.
