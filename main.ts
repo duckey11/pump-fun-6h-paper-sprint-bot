@@ -19,9 +19,9 @@
 //   and the price prints a new high since entry, add a tranche the same
 //   size as the first buy, at most 2 adds per mint. Never add to a loser.
 // - EXIT: sell everything when the position is up 20% (take profit), on a
-//   7% trailing stop below the high since entry, on a 12% hard stop below
-//   average cost, when no new high has printed for 1500 slots, or when the
-//   hold runs past 12000 slots. Never send orders to a completed curve.
+//   5% trailing stop below the high since entry, on an 8% hard stop below
+//   average cost, when no new high has printed for 1000 slots, or when the
+//   hold runs past 9000 slots. Never send orders to a completed curve.
 // - Orders are capped by state.maxBuyLamports(mint) and by free cash minus
 //   the reserve, and at most 16 orders per batch. Fully deterministic: no
 //   clock, no randomness, no network, no reads outside the repo.
@@ -44,10 +44,10 @@ const MAX_AGE_SLOTS_ENTRY = 60000; // ~3.6 h at ~4.67 slots/s
 const PYRAMID_GAIN_BPS = 1500; // +15% from average cost
 const MAX_ADDS = 2;
 const TAKE_PROFIT_BPS = 2000; // sell everything at +20%
-const TRAIL_BPS = 700; // sell 7% below the high since entry
-const HARD_STOP_BPS = 1200; // sell 12% below average cost
-const NO_HIGH_SLOTS = 1500; // ~5 min without a new high: time exit
-const MAX_HOLD_SLOTS = 12000; // ~43 min max hold
+const TRAIL_BPS = 500; // sell 5% below the high since entry
+const HARD_STOP_BPS = 800; // sell 8% below average cost
+const NO_HIGH_SLOTS = 1000; // ~3.5 min without a new high: time exit
+const MAX_HOLD_SLOTS = 9000; // ~32 min max hold
 const SLIPPAGE_BPS = 300;
 
 interface CoinTrack {
