@@ -9,19 +9,19 @@
 // - Per mint it tracks, from its FIRST TRADE on (the create price is never
 //   used as a baseline: the first trade is usually a spike): the running
 //   high, the lowest price since then, and whether the price has dipped at
-//   least 5% below that high (a pullback).
+//   least 10% below that high (a pullback).
 // - ENTRY: buy only the second leg: the price must have pulled back at
-//   least 5% from its high and then break out 10% above the running high,
-//   while the coin is still young (3-40 trades, under ~3.6 h old, price
+//   least 10% from its high and then break out 15% above the running high,
+//   while the coin is still young (5-40 trades, under ~3.6 h old, price
 //   under 1.8x its first-seen price). One entry per mint ever, so the bot
 //   rotates into fresh coins instead of churning the same mint.
 // - PYRAMID: when a held position is up at least 15% from its average cost
 //   and the price prints a new high since entry, add a tranche the same
 //   size as the first buy, at most 2 adds per mint. Never add to a loser.
 // - EXIT: sell everything when the position is up 20% (take profit), on a
-//   5% trailing stop below the high since entry, on an 8% hard stop below
-//   average cost, when no new high has printed for 1000 slots, or when the
-//   hold runs past 9000 slots. Never send orders to a completed curve.
+//   7% trailing stop below the high since entry, on a 12% hard stop below
+//   average cost, when no new high has printed for 1500 slots, or when the
+//   hold runs past 12000 slots. Never send orders to a completed curve.
 // - Orders are capped by state.maxBuyLamports(mint) and by free cash minus
 //   the reserve, and at most 16 orders per batch. Fully deterministic: no
 //   clock, no randomness, no network, no reads outside the repo.
@@ -31,12 +31,12 @@ import type { Batch, BotState } from './vendor/agentfun-bot.ts';
 
 // ---- tuned parameters (all in lamports / bps / slots) ----
 const CASH_RESERVE_LAMPORTS = 2_000_000_000n; // 20% of starting capital
-const BUY_LAMPORTS = 20_000_000n; // 0.02 SOL first tranche
-const ADD_LAMPORTS = 20_000_000n; // 0.02 SOL pyramid tranche
+const BUY_LAMPORTS = 30_000_000n; // 0.03 SOL first tranche
+const ADD_LAMPORTS = 30_000_000n; // 0.03 SOL pyramid tranche
 const MIN_BUY_LAMPORTS = 20_000_000n; // 0.02 SOL, above the 0.01 SOL round-trip bar
-const PULLBACK_BPS = 500; // must dip 5% below its running high first
-const BREAKOUT_BPS = 1000; // then break 10% above the running high
-const MIN_TRADES_ENTRY = 3;
+const PULLBACK_BPS = 1000; // must dip 10% below its running high first
+const BREAKOUT_BPS = 1500; // then break 15% above the running high
+const MIN_TRADES_ENTRY = 5;
 const MAX_TRADES_ENTRY = 40; // only young coins
 const MAX_PRICE_VS_FIRST_NUM = 18; // price < 1.8x first-seen price
 const MAX_PRICE_VS_FIRST_DEN = 10;
@@ -44,10 +44,10 @@ const MAX_AGE_SLOTS_ENTRY = 60000; // ~3.6 h at ~4.67 slots/s
 const PYRAMID_GAIN_BPS = 1500; // +15% from average cost
 const MAX_ADDS = 2;
 const TAKE_PROFIT_BPS = 2000; // sell everything at +20%
-const TRAIL_BPS = 500; // sell 5% below the high since entry
-const HARD_STOP_BPS = 800; // sell 8% below average cost
-const NO_HIGH_SLOTS = 1000; // ~3.5 min without a new high: time exit
-const MAX_HOLD_SLOTS = 9000; // ~32 min max hold
+const TRAIL_BPS = 700; // sell 7% below the high since entry
+const HARD_STOP_BPS = 1200; // sell 12% below average cost
+const NO_HIGH_SLOTS = 1500; // ~5 min without a new high: time exit
+const MAX_HOLD_SLOTS = 12000; // ~43 min max hold
 const SLIPPAGE_BPS = 300;
 
 interface CoinTrack {
