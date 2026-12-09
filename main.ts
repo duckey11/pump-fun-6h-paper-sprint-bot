@@ -9,10 +9,10 @@
 // - Per mint it tracks, from its FIRST TRADE on (the create price is never
 //   used as a baseline: the first trade is usually a spike): the running
 //   high, the lowest price since then, and whether the price has dipped at
-//   least 5% below that high (a pullback).
+//   least 10% below that high (a pullback).
 // - ENTRY: buy only the second leg: the price must have pulled back at
 //   least 5% from its high and then break out 10% above the running high,
-//   while the coin is still young (2-30 trades, under ~1.8 h old, price
+//   while the coin is still young (5-30 trades, under ~1.8 h old, price
 //   under 1.8x its first-seen price). One entry per mint ever, so the bot
 //   rotates into fresh coins instead of churning the same mint.
 // - PYRAMID: when a held position is up at least 15% from its average cost
@@ -34,9 +34,9 @@ const CASH_RESERVE_LAMPORTS = 2_000_000_000n; // 20% of starting capital
 const BUY_LAMPORTS = 30_000_000n; // 0.03 SOL first tranche
 const ADD_LAMPORTS = 30_000_000n; // 0.03 SOL pyramid tranche
 const MIN_BUY_LAMPORTS = 20_000_000n; // 0.02 SOL, above the 0.01 SOL round-trip bar
-const PULLBACK_BPS = 500; // must dip 5% below its running high first
-const BREAKOUT_BPS = 1000; // then break 10% above the running high
-const MIN_TRADES_ENTRY = 2;
+const PULLBACK_BPS = 1000; // must dip 10% below its running high first
+const BREAKOUT_BPS = 1500; // then break 15% above the running high
+const MIN_TRADES_ENTRY = 5;
 const MAX_TRADES_ENTRY = 30; // only young coins
 const MAX_PRICE_VS_FIRST_NUM = 18; // price < 1.8x first-seen price
 const MAX_PRICE_VS_FIRST_DEN = 10;
